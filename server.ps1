@@ -10,7 +10,9 @@ $handler = New-Object System.Net.Http.HttpClientHandler
 $handler.UseCookies = $false
 $script:http = New-Object System.Net.Http.HttpClient($handler)
 $script:http.Timeout = [TimeSpan]::FromSeconds(30)
-[void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0")
+[void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+[void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
+[void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "es-AR,es;q=0.9")
 $ambaCache = @{ At = [datetime]::MinValue; Json = "" }
 
 function Get-ArgentinaToday {
@@ -37,13 +39,24 @@ function Get-ManyTexts([string[]]$urls) {
   for ($offset = 0; $offset -lt $list.Count; $offset += $width) {
     $slice = @($list | Select-Object -Skip $offset -First $width)
     $tasks = New-Object System.Collections.Generic.List[object]
-    foreach ($url in $slice) { [void]$tasks.Add($script:http.GetStringAsync($url)) }
+    foreach ($url in $slice) {
+      $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
+      $origin = ([uri]$url).GetLeftPart([System.UriPartial]::Authority)
+      [void]$request.Headers.TryAddWithoutValidation("Referer", "$origin/")
+      [void]$request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest")
+      [void]$tasks.Add($script:http.SendAsync($request))
+    }
     $taskArray = $tasks.ToArray()
     try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$taskArray) } catch {}
     for ($j = 0; $j -lt $slice.Count; $j++) {
       $task = $taskArray[$j]
       if ($task.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
-        $map[$slice[$j]] = [string]$task.Result
+        $response = $task.Result
+        if ($response.IsSuccessStatusCode) {
+          $map[$slice[$j]] = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        } else {
+          Write-Host "fallo $($slice[$j]) $([int]$response.StatusCode)"
+        }
       } else {
         $why = if ($task.Exception) { $task.Exception.GetBaseException().Message } else { [string]$task.Status }
         Write-Host "fallo $($slice[$j]) $why"
