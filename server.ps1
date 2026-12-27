@@ -224,7 +224,11 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
     foreach ($rawDate in $rawDates) {
       if (-not $rawDate) { continue }
       $iso = ""
-      if ([string]$rawDate -match '(\d{4}-\d{2}-\d{2})') { $iso = $Matches[1] }
+      if ($rawDate -is [datetime]) {
+        $iso = $rawDate.ToString("yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture)
+      } elseif ([string]$rawDate -match '(\d{4}-\d{2}-\d{2})') {
+        $iso = $Matches[1]
+      }
       if (-not $iso) { continue }
       try { $day = [datetime]::ParseExact($iso, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture) } catch { continue }
       if ($day -lt $from -or $day -gt $to) { continue }
@@ -598,6 +602,10 @@ function Export-Cartelera {
   Copy-Item (Join-Path $root "js") (Join-Path $dest "js") -Recurse
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [IO.File]::WriteAllText((Join-Path $dest "cartelera.json"), $json, $utf8)
+  foreach ($vendor in @("devoto", "atlas", "multiplex", "showcase", "cinemacenter", "gaumont")) {
+    if (@($amba.$vendor.showtimes).Count -eq 0) { throw "sin funciones de $vendor" }
+  }
+  if (@($movies).Count -eq 0 -or $showtimes.Count -eq 0) { throw "sin funciones de Cinemark" }
   Write-Host "publicado en $dest ($($json.Length) bytes)"
 }
 
