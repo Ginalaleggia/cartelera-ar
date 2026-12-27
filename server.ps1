@@ -44,6 +44,9 @@ function Get-ManyTexts([string[]]$urls) {
       $task = $taskArray[$j]
       if ($task.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
         $map[$slice[$j]] = [string]$task.Result
+      } else {
+        $why = if ($task.Exception) { $task.Exception.GetBaseException().Message } else { [string]$task.Status }
+        Write-Host "fallo $($slice[$j]) $why"
       }
     }
   }
@@ -190,6 +193,10 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
   $detailUrls = @($codes | ForEach-Object { "$base/Peliculas/GetDetallePelicula?codPelicula=$_" })
   $complexUrls = @($codes | ForEach-Object { "$base/Peliculas/GetComplejosParaPelicula?codPelicula=$_" })
   $bodies = Get-ManyTexts ($detailUrls + $complexUrls)
+  if ($codes.Count -gt 0) {
+    $sample = [string]$bodies["$base/Peliculas/GetDetallePelicula?codPelicula=$($codes[0])"]
+    Write-Host "$vendor detalle $($codes[0]) len $($sample.Length)"
+  }
   $movies = New-Object System.Collections.Generic.List[object]
   $pairs = New-Object System.Collections.Generic.List[object]
   foreach ($code in $codes) {
@@ -331,9 +338,19 @@ function Decode-Page([byte[]]$bytes) {
 }
 
 function Get-Cinemacenter {
-  $msg = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, "https://www.cinemacenter.com.ar/horarios")
-  [void]$msg.Headers.TryAddWithoutValidation("Cookie", "cityid=5")
-  $resp = $script:http.SendAsync($msg).GetAwaiter().GetResult()
+  $resp = $null
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      $msg = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, "https://www.cinemacenter.com.ar/horarios")
+      [void]$msg.Headers.TryAddWithoutValidation("Cookie", "cityid=5")
+      $resp = $script:http.SendAsync($msg).GetAwaiter().GetResult()
+      break
+    } catch {
+      Write-Host "CINEMACENTER intento $attempt $($_.Exception.GetBaseException().Message)"
+      if ($attempt -eq 3) { throw }
+      Start-Sleep -Seconds 2
+    }
+  }
   $bytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
   $page = Decode-Page $bytes
   if ($page -notmatch 'id="divTitleCity">Florencio Varela') { throw "Cinemacenter no abrió Florencio Varela" }
