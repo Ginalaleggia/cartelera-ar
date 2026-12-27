@@ -24,27 +24,13 @@ jobs:
       - name: Probar la API de Atlas
         shell: pwsh
         run: |
-          $urls = @(
-            "https://www.atlascines.com/",
-            "https://www.atlascines.com/Peliculas/GetDetallePelicula?codPelicula=571"
-          )
-          foreach ($url in $urls) {
-            try {
-              $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30 -UserAgent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-              Write-Host "$url status=$([int]$response.StatusCode) len=$($response.RawContentLength) server=$($response.Headers['Server']) cf=$($response.Headers['CF-Ray'])"
-            } catch {
-              $resp = $_.Exception.Response
-              $status = if ($resp) { [int]$resp.StatusCode } else { "none" }
-              $body = ""
-              if ($resp) {
-                $reader = New-Object IO.StreamReader($resp.GetResponseStream())
-                $body = $reader.ReadToEnd()
-              }
-              $snippet = if ($body.Length -gt 280) { $body.Substring(0, 280) } else { $body }
-              Write-Host "$url status=$status error=$($_.Exception.Message)"
-              Write-Host $snippet
-            }
-          }
+          $url = "https://www.atlascines.com/Peliculas/GetDetallePelicula?codPelicula=571"
+          curl.exe -sS -D atlas-headers.txt -o atlas-body.txt -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Accept: application/json" -H "Referer: https://www.atlascines.com/" $url
+          Write-Host "curlExit=$LASTEXITCODE"
+          Get-Content atlas-headers.txt
+          $body = Get-Content atlas-body.txt -Raw
+          if ($body.Length -gt 400) { $body = $body.Substring(0, 400) }
+          Write-Host $body
       - name: Armar la cartelera
         shell: pwsh
         run: |
