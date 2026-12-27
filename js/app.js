@@ -41,6 +41,7 @@
     date: data.today,
     activeSuggestion: -1,
     suggestionsOpen: false,
+    openMovies: new Set(),
   };
 
   const els = {
@@ -432,7 +433,7 @@
         time,
         format: cleanFormat(show.format),
         language: show.language === "doblada" ? "doblada" : "original",
-        presale: movie.status === "preventa",
+        presale: show.presale === true || movie.status === "preventa",
         note: "",
         url: show.url || "",
         post: show.post || null,
@@ -641,8 +642,8 @@
     if (cinema.vendor === "devoto" && vendors.devoto) {
       return "https://cinemadevoto.com.ar/programacion/";
     }
-    if (cinema.vendor === "atlas" && vendors.atlas) {
-      return `https://www.atlascines.com/Peliculas?codPelicula=${vendors.atlas}`;
+    if (cinema.vendor === "atlas") {
+      return "https://www.atlascines.com/cartelera/cartelera";
     }
     if (cinema.vendor === "multiplex" && vendors.multiplex) {
       return `https://www.multiplex.com.ar/Peliculas?codPelicula=${vendors.multiplex}`;
@@ -910,7 +911,12 @@
     </button>`;
   }
 
-  function movieCard(movie, shows) {
+  function showsLabel(count, open) {
+    if (open) return "Minimizar horarios";
+    return count === 1 ? "Desplegar 1 horario" : `Desplegar ${count} horarios`;
+  }
+
+  function movieCard(movie, shows, collapsible) {
     const year = movie.year ? `<span class="year">${movie.year}</span>` : "";
     const release = movie.releaseDate ? `<p class="release">Estreno ${esc(releaseLabel(movie.releaseDate))}</p>` : "";
     const ordered = shows
@@ -924,6 +930,13 @@
         omitLimit: Boolean(sharedLimit),
       }))
       .join("");
+    const open = state.openMovies.has(movie.id);
+    const schedule = collapsible
+      ? `<details class="shows-fold" data-movie="${esc(movie.id)}"${open ? " open" : ""}>
+          <summary>${esc(showsLabel(ordered.length, open))}</summary>
+          <div class="shows">${list}</div>
+        </details>`
+      : `<div class="shows">${list}</div>`;
     return `<article class="movie" id="movie-${esc(movie.id)}">
       <header>
         <h3>${esc(movie.title)} ${year}</h3>
@@ -932,7 +945,7 @@
         ${limitLine}
       </header>
       ${ficha(movie)}
-      <div class="shows">${list}</div>
+      ${schedule}
     </article>`;
   }
 
@@ -1087,7 +1100,7 @@
         ? "Esta sala no publica una grilla automática."
         : "Ninguna función coincide con estos filtros.";
     const dayCards = cards.length
-      ? cards.map(([movieId, movieShows]) => movieCard(movieById.get(movieId), movieShows)).join("")
+      ? cards.map(([movieId, movieShows]) => movieCard(movieById.get(movieId), movieShows, cards.length > 1)).join("")
       : `<p class="empty">${esc(emptyCopy)}</p>`;
 
     const otherPresale = data.showtimes.filter((show) => presaleOnlyDay(show.date) && show.date !== state.date && showMatches(show, { ignoreDate: true }));
@@ -1128,6 +1141,16 @@
       ${presaleBlock}
       ${upcomingBlock}
       ${archiveBlock}`;
+
+    els.results.querySelectorAll("details.shows-fold").forEach((fold) => {
+      fold.addEventListener("toggle", () => {
+        const summary = fold.querySelector("summary");
+        const count = fold.querySelectorAll(".show").length;
+        if (fold.open) state.openMovies.add(fold.dataset.movie);
+        else state.openMovies.delete(fold.dataset.movie);
+        if (summary) summary.textContent = showsLabel(count, fold.open);
+      });
+    });
 
     renderSuggestions();
   }

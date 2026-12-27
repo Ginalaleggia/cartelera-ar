@@ -269,6 +269,27 @@ select, input[type="time"] {
 
 .shows { display: grid; gap: 8px; margin-top: 14px; }
 
+.shows-fold { margin-top: 14px; }
+
+.shows-fold summary {
+  width: fit-content;
+  padding: 6px 12px;
+  border: 1px solid var(--ink);
+  list-style: none;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.shows-fold summary::-webkit-details-marker { display: none; }
+
+.shows-fold summary:hover { background: var(--ink); color: var(--sheet); }
+
+.shows-fold:not([open]) > .shows { display: none; }
+
+.shows-fold .shows { margin-top: 10px; }
+
 .show-form { margin: 0; }
 
 button.show {

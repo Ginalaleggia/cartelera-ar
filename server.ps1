@@ -196,6 +196,174 @@ function Get-Devoto {
   return @{ movies = $movies.ToArray(); showtimes = $shows.ToArray() }
 }
 
+function Convert-AtlasDay($raw) {
+  if ($raw -is [datetime]) {
+    return $raw.ToString("yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture)
+  }
+  if ([string]$raw -match '(\d{4}-\d{2}-\d{2})') { return $Matches[1] }
+  return ""
+}
+
+function Read-AtlasFilm([string]$html) {
+  $film = @{
+    originalTitle = ""
+    synopsis = ""
+    rating = ""
+    director = ""
+    cast = @()
+    minutes = $null
+  }
+  if (-not $html) { return $film }
+  $block = [regex]::Match($html, '(?s)<script type="application/ld\+json">(.*?)</script>')
+  if ($block.Success) {
+    $parsed = Convert-JsonSafe $block.Groups[1].Value
+    $nodes = @()
+    if ($parsed -and $parsed.'@graph') { $nodes = @(Unwrap $parsed.'@graph') }
+    elseif ($parsed) { $nodes = @($parsed) }
+    foreach ($node in $nodes) {
+      if (-not $node -or [string]$node.'@type' -ne "Movie") { continue }
+      if ($node.alternateName) { $film.originalTitle = [string]$node.alternateName }
+      if ($node.description) { $film.synopsis = [string]$node.description }
+      if ($node.contentRating) { $film.rating = [string]$node.contentRating }
+      if ([string]$node.duration -match 'PT(?:(\d+)H)?(?:(\d+)M)?') {
+        $hours = 0
+        $mins = 0
+        if ($Matches[1]) { $hours = [int]$Matches[1] }
+        if ($Matches[2]) { $mins = [int]$Matches[2] }
+        $film.minutes = ($hours * 60) + $mins
+      }
+      $directors = @()
+      foreach ($person in @(Unwrap $node.director)) {
+        if ($person -and $person.name) { $directors += [string]$person.name }
+      }
+      if ($directors.Count -gt 0) { $film.director = ($directors -join ", ") }
+      $names = @()
+      foreach ($actor in @(Unwrap $node.actor)) {
+        if ($actor -and $actor.name) { $names += [string]$actor.name }
+      }
+      $cut = [array]::IndexOf($names, "Director")
+      if ($cut -ge 0) {
+        if ($cut -gt 0) { $film.cast = @($names[0..($cut - 1)]) }
+        if (-not $film.director -and $cut -lt ($names.Count - 1)) {
+          $film.director = (@($names[($cut + 1)..($names.Count - 1)]) -join ", ")
+        }
+      } else {
+        $film.cast = @($names)
+      }
+      break
+    }
+  }
+  if (-not $film.originalTitle -and $html -match 'Título original:\s*([^<]+)') {
+    $film.originalTitle = [System.Net.WebUtility]::HtmlDecode($Matches[1]).Trim()
+  }
+  if (-not $film.synopsis -and $html -match '(?s)<p class="sinopsis">(.*?)</p>') {
+    $film.synopsis = [System.Net.WebUtility]::HtmlDecode(($Matches[1] -replace '<[^>]+>', '')).Trim()
+  }
+  return $film
+}
+
+function Get-Atlas {
+  $today = Get-ArgentinaToday
+  $from = $today.AddDays(-1)
+  $to = $today.AddDays(35)
+  $byPage = @{
+    "https://www.atlascines.com/cines/caballito" = "atlas-caballito"
+    "https://www.atlascines.com/cines/flores" = "atlas-flores"
+    "https://www.atlascines.com/cines/liniers" = "atlas-liniers"
+    "https://www.atlascines.com/cines/alcorta" = "atlas-alcorta"
+    "https://www.atlascines.com/cines/patio-bullrich" = "atlas-bullrich"
+    "https://www.atlascines.com/cines/catan" = "atlas-catan"
+    "https://www.atlascines.com/cines/nordelta" = "atlas-nordelta"
+  }
+  $raw = $script:http.GetStringAsync("https://www.atlascines.com/cines/horarios.json").GetAwaiter().GetResult()
+  $feed = Convert-JsonSafe $raw
+  if (-not $feed -or -not $feed.complejos) { throw "Atlas no publico el JSON de horarios" }
+  $shows = New-Object System.Collections.Generic.List[object]
+  $movieSeed = @{}
+  $pageUrls = New-Object System.Collections.Generic.List[string]
+  foreach ($complex in @(Unwrap $feed.complejos)) {
+    $page = [string]$complex.pagina
+    if (-not $byPage.ContainsKey($page)) { continue }
+    $cinemaId = [string]$byPage[$page]
+    foreach ($show in @(Unwrap $complex.funciones)) {
+      if (-not $show -or -not $show.id_funcion -or -not $show.id_pelicula) { continue }
+      $iso = Convert-AtlasDay $show.fecha
+      if (-not $iso) { continue }
+      try { $day = [datetime]::ParseExact($iso, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture) } catch { continue }
+      if ($day -lt $from -or $day -gt $to) { continue }
+      $time = [string]$show.hora
+      if ($time -notmatch '^\d{1,2}:\d{2}') { continue }
+      $code = [string]$show.id_pelicula
+      $format = [string]$show.formato
+      if (-not $format) { $format = "2D" }
+      $format = ($format -replace '(?i)INFINITY VISION', 'IV').Trim()
+      $url = [string]$show.comprar
+      if ($url -notmatch '^https://www\.atlascines\.com/carrito\?') { $url = "" }
+      $presale = $false
+      if ($show.preventa -is [bool]) { $presale = [bool]$show.preventa }
+      elseif ([string]$show.preventa -match '^(?i)true$') { $presale = $true }
+      $shows.Add(@{
+        id = "atlas-$cinemaId-$($show.id_funcion)"
+        code = $code
+        cinemaId = $cinemaId
+        date = $iso
+        time = $time
+        format = $format
+        language = $(if ([string]$show.version -match '(?i)doblad') { "doblada" } else { "original" })
+        url = $url
+        presale = $presale
+      })
+      if (-not $movieSeed.ContainsKey($code)) {
+        $release = ""
+        $estreno = Convert-AtlasDay $show.estreno
+        if ($estreno -match '^(\d{4})-(\d{2})-(\d{2})$') { $release = "$($Matches[3])/$($Matches[2])/$($Matches[1])" }
+        $minutes = $null
+        if ([string]$show.duracion_min -match '^\d+$') { $minutes = [int]$show.duracion_min }
+        $filmPage = [string]$show.pagina_pelicula
+        $movieSeed[$code] = @{
+          code = $code
+          title = [string]$show.pelicula
+          originalTitle = ""
+          minutes = $minutes
+          synopsis = ""
+          rating = [string]$show.clasificacion
+          director = ""
+          cast = @()
+          release = $release
+          page = $filmPage
+        }
+        if ($filmPage -match '^https://www\.atlascines\.com/pelicula/') { [void]$pageUrls.Add($filmPage) }
+      }
+    }
+  }
+  $bodies = Get-ManyTexts @($pageUrls | Sort-Object -Unique)
+  $movies = New-Object System.Collections.Generic.List[object]
+  foreach ($code in @($movieSeed.Keys)) {
+    $movie = $movieSeed[$code]
+    $film = Read-AtlasFilm ([string]$bodies[[string]$movie.page])
+    if ($film.originalTitle) { $movie.originalTitle = $film.originalTitle }
+    if ($film.synopsis) { $movie.synopsis = $film.synopsis }
+    if ($film.rating) { $movie.rating = $film.rating }
+    if ($film.director) { $movie.director = $film.director }
+    if (@($film.cast).Count -gt 0) { $movie.cast = @($film.cast) }
+    if ($film.minutes) { $movie.minutes = $film.minutes }
+    $movies.Add(@{
+      code = $movie.code
+      title = $movie.title
+      originalTitle = $movie.originalTitle
+      minutes = $movie.minutes
+      synopsis = $movie.synopsis
+      rating = $movie.rating
+      director = $movie.director
+      cast = @($movie.cast)
+      release = $movie.release
+    })
+  }
+  if ($shows.Count -eq 0) { throw "Atlas no publico funciones" }
+  Write-Host "atlas peliculas $($movies.Count) funciones $($shows.Count)"
+  return @{ movies = $movies.ToArray(); showtimes = $shows.ToArray() }
+}
+
 function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
   $today = Get-ArgentinaToday
   $from = $today.AddDays(-1)
@@ -536,15 +704,7 @@ function Get-AmbaJson {
     $devoto = Get-Devoto
   } catch { Write-Host "DEVOTO $($_.Exception.Message)"; $errors.devoto = $true }
   try {
-    $atlas = Get-Ultracine "https://www.atlascines.com" "atlas" @{
-      "191" = "atlas-caballito"
-      "192" = "atlas-catan"
-      "194" = "atlas-alcorta"
-      "195" = "atlas-bullrich"
-      "196" = "atlas-nordelta"
-      "197" = "atlas-flores"
-      "198" = "atlas-liniers"
-    }
+    $atlas = Get-Atlas
   } catch { Write-Host "ATLAS $($_.Exception.Message)"; $errors.atlas = $true }
   try {
     $multiplex = Get-Ultracine "https://www.multiplex.com.ar" "multiplex" @{

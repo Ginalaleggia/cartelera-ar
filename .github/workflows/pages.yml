@@ -21,16 +21,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probar la API de Atlas
-        shell: pwsh
-        run: |
-          $url = "https://www.atlascines.com/Peliculas/GetDetallePelicula?codPelicula=571"
-          curl.exe -sS -D atlas-headers.txt -o atlas-body.txt -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Accept: application/json" -H "Referer: https://www.atlascines.com/" $url
-          Write-Host "curlExit=$LASTEXITCODE"
-          Get-Content atlas-headers.txt
-          $body = Get-Content atlas-body.txt -Raw
-          if ($body.Length -gt 400) { $body = $body.Substring(0, 400) }
-          Write-Host $body
       - name: Armar la cartelera
         shell: pwsh
         run: |
