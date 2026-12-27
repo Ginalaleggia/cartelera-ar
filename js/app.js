@@ -835,10 +835,10 @@
       /* Sin lectura vigente, Cinépolis queda sin funciones. */
     }
     consolidateMovies(catalog, showtimes);
-    if (hostedPack) applyTrailers(hostedPack.trailers);
     data.today = argentinaToday();
     data.movies = catalog;
     data.showtimes = showtimes;
+    if (hostedPack) applyTrailers(hostedPack.trailers);
     data.provinces = buildProvinces(data.cinemas);
     data.promoLimits = [];
     reindex();
