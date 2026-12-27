@@ -42,6 +42,8 @@
     activeSuggestion: -1,
     suggestionsOpen: false,
     openMovies: new Set(),
+    groupBy: "",
+    openGroups: new Set(),
   };
 
   const els = {
@@ -79,7 +81,9 @@
 
   function movieMatches(movie, query) {
     if (!query) return true;
-    return movieTitles(movie).some((title) => norm(title).includes(query));
+    if (movieTitles(movie).some((title) => norm(title).includes(query))) return true;
+    const folded = filmKey(query);
+    return Boolean(folded) && movieTitles(movie).some((title) => filmKey(title).includes(folded));
   }
 
   function originalLine(movie) {
@@ -99,6 +103,29 @@
 
   function httpsUrl(url) {
     return typeof url === "string" && url.startsWith("https://") ? url : "";
+  }
+
+  function cinemaPoster(url) {
+    const safe = httpsUrl(url);
+    if (!safe) return "";
+    const allowed = [
+      "https://cdn.cinemark.com.ar/content/posters/",
+      "https://www.atlascines.com/images/posters/",
+      "https://atlascines.com/images/posters/",
+      "https://www.multiplex.com.ar/images/posters/",
+      "https://multiplex.com.ar/images/posters/",
+      "https://adminweb.cinemadevoto.com.ar/media/posters/",
+      "https://static.voyalcine.net/Uploads/",
+      "https://www.cinemacenter.com.ar/img_movies/",
+      "https://firebasestorage.googleapis.com/v0/b/cinexo-lastipas.appspot.com/o/Peliculas",
+    ];
+    return allowed.some((prefix) => safe.startsWith(prefix)) ? safe : "";
+  }
+
+  function posterImg(movie) {
+    const url = cinemaPoster(movie.poster);
+    if (!url) return "";
+    return `<img class="poster" src="${esc(url)}" alt="Póster de ${esc(movie.title)}" width="92" height="138" loading="lazy" referrerpolicy="no-referrer">`;
   }
 
   function argentinaToday() {
@@ -299,8 +326,130 @@
       }));
   }
 
+  const NUMBER_WORDS = {
+    cero: "0", zero: "0",
+    uno: "1", one: "1",
+    dos: "2", two: "2",
+    tres: "3", three: "3",
+    cuatro: "4", four: "4",
+    cinco: "5", five: "5",
+    seis: "6", six: "6",
+    siete: "7", seven: "7",
+    ocho: "8", eight: "8",
+    nueve: "9", nine: "9",
+    diez: "10", ten: "10",
+    once: "11", eleven: "11",
+    doce: "12", twelve: "12",
+    primero: "1", primera: "1", first: "1",
+    segundo: "2", segunda: "2", second: "2",
+    tercero: "3", tercera: "3", third: "3",
+    cuarto: "4", cuarta: "4", fourth: "4",
+    quinto: "5", quinta: "5", fifth: "5",
+    sexto: "6", sexta: "6", sixth: "6",
+    septimo: "7", septima: "7", seventh: "7",
+    octavo: "8", octava: "8", eighth: "8",
+    noveno: "9", novena: "9", ninth: "9",
+    decimo: "10", decima: "10", tenth: "10",
+  };
+  const ROMAN_NUMERALS = {
+    ii: "2", iii: "3", iv: "4", vi: "6", vii: "7", viii: "8", ix: "9",
+    xi: "11", xii: "12", xiii: "13", xiv: "14", xv: "15",
+  };
+  const LEADING_ARTICLES = new Set(["el", "la", "los", "las", "un", "una", "the"]);
+  const SEQUEL_MARKERS = new Set(["parte", "part", "capitulo", "chapter", "volumen", "volume", "vol", "episodio", "episode"]);
+
   function filmKey(value) {
-    return norm(value).replace(/[^a-z0-9]+/g, "");
+    const text = norm(value)
+      .replace(/[''`´"]/g, "")
+      .replace(/\b(?:la pelicula|the movie|the film)\b/g, " ");
+    let tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+    while (tokens.length > 1 && LEADING_ARTICLES.has(tokens[0])) tokens = tokens.slice(1);
+    tokens = tokens.map((token, index) => {
+      if (NUMBER_WORDS[token]) return NUMBER_WORDS[token];
+      if (ROMAN_NUMERALS[token]) return ROMAN_NUMERALS[token];
+      const sequelRoman = { i: "1", v: "5", x: "10" }[token];
+      if (sequelRoman && (index === tokens.length - 1 || SEQUEL_MARKERS.has(tokens[index - 1]))) {
+        return sequelRoman;
+      }
+      return token;
+    });
+    tokens = tokens.filter((token, index) => {
+      if (!SEQUEL_MARKERS.has(token)) return true;
+      return !(/^\d+$/.test(tokens[index - 1] || "") || /^\d+$/.test(tokens[index + 1] || ""));
+    });
+    return tokens.join("");
+  }
+
+  function filmKeys(movie) {
+    return [movie && movie.title, movie && movie.originalTitle].map(filmKey).filter(Boolean);
+  }
+
+  function keysMatch(left, right) {
+    if (!left || !right) return false;
+    if (left === right) return true;
+    if (left.length < 18 || right.length < 18) return false;
+    return left.startsWith(right) || right.startsWith(left);
+  }
+
+  function filmsMatch(left, right) {
+    return filmKeys(left).some((a) => filmKeys(right).some((b) => keysMatch(a, b)));
+  }
+
+  function movieScore(movie) {
+    return (movie.vendors && movie.vendors.cinemark ? 8 : 0)
+      + (movie.poster ? 4 : 0)
+      + (movie.synopsis ? 2 : 0)
+      + (movie.originalTitle ? 1 : 0)
+      + (movie.director ? 1 : 0)
+      + (movie.cast && movie.cast.length ? 1 : 0);
+  }
+
+  function mergeMovie(keep, drop) {
+    keep.vendors = { ...(drop.vendors || {}), ...(keep.vendors || {}) };
+    ["originalTitle", "director", "synopsis", "poster", "rating", "minutes", "year"].forEach((field) => {
+      if (!keep[field] && drop[field]) keep[field] = drop[field];
+    });
+    if ((!keep.cast || !keep.cast.length) && drop.cast && drop.cast.length) keep.cast = drop.cast;
+    if ((!keep.links || !keep.links.imdb) && drop.links) keep.links = drop.links;
+    if (!keep.releaseDate && drop.releaseDate) keep.releaseDate = drop.releaseDate;
+    if (keep.status === "estreno" && (drop.status === "cartelera" || drop.status === "preventa")) {
+      keep.status = drop.status;
+      if (drop.status === "cartelera") keep.releaseDate = "";
+    }
+  }
+
+  function consolidateMovies(movies, showtimes) {
+    const kept = [];
+    movies.forEach((movie) => {
+      const index = kept.findIndex((other) => filmsMatch(other, movie));
+      if (index === -1) {
+        kept.push(movie);
+        return;
+      }
+      const current = kept[index];
+      const keep = movieScore(movie) > movieScore(current) ? movie : current;
+      const drop = keep === movie ? current : movie;
+      mergeMovie(keep, drop);
+      kept[index] = keep;
+      showtimes.forEach((show) => {
+        if (show.movieId === drop.id) show.movieId = keep.id;
+      });
+    });
+    movies.splice(0, movies.length, ...kept);
+    const today = argentinaToday();
+    movies.forEach((movie) => {
+      const movieShows = showtimes.filter((show) => show.movieId === movie.id);
+      if (!movieShows.length || movie.status !== "estreno") return;
+      if (movie.releaseDate && movie.releaseDate > today) {
+        movie.status = "preventa";
+        movieShows.forEach((show) => {
+          show.presale = true;
+        });
+      } else {
+        movie.status = "cartelera";
+        movie.releaseDate = "";
+      }
+    });
   }
 
   function repeatedWord(value) {
@@ -351,6 +500,41 @@
     return Array.isArray(value) ? value : [value];
   }
 
+  function cinepolisCurrent(pack, today) {
+    const empty = { movies: [], showtimes: [] };
+    if (!pack || !pack.weekStart || !pack.weekEnd || today > pack.weekEnd) return empty;
+    const showtimes = asList(pack.showtimes).filter((show) => (
+      show.date && show.date >= pack.weekStart && show.date <= pack.weekEnd && show.date >= today
+    ));
+    const codes = new Set(showtimes.map((show) => String(show.code)));
+    return {
+      movies: asList(pack.movies).filter((movie) => codes.has(String(movie.code))),
+      showtimes,
+    };
+  }
+
+  function cinepolisPending() {
+    const today = data.today || argentinaToday();
+    const ids = new Set(data.cinemas.filter((cinema) => cinema.vendor === "cinepolis").map((cinema) => cinema.id));
+    return !data.showtimes.some((show) => ids.has(show.cinemaId) && show.date >= today);
+  }
+
+  function cinepolisNotice(cinema) {
+    const href = httpsUrl(cinema && cinema.infoUrl) || "https://cinepolis.com/ar";
+    return `<aside class="callout cinepolis-note">
+      <p>No se realizó la actualización de Cinépolis para esta semana. Pronto se va a actualizar. Mientras tanto podés ingresar a la <a href="${esc(href)}" target="_blank" rel="noopener noreferrer">página de Cinépolis</a>. Pedimos disculpas por la demora. Los demás cines sí se actualizan automáticamente.</p>
+    </aside>`;
+  }
+
+  function cinepolisSearchOpen() {
+    if (state.cinemaId) {
+      const cinema = cinemaById.get(state.cinemaId);
+      return Boolean(cinema && cinema.vendor === "cinepolis");
+    }
+    const query = norm(state.q);
+    return query.includes("cinepolis");
+  }
+
   function applyVendor(payload, vendor, movies, showtimes) {
     const sourceMovies = asList(payload && payload.movies);
     const sourceShows = asList(payload && payload.showtimes);
@@ -364,29 +548,35 @@
     });
     const today = argentinaToday();
     const cinemaIds = new Set(data.cinemas.map((cinema) => cinema.id));
-    function findMovie(key) {
-      if (!key) return null;
-      if (byKey.has(key)) return byKey.get(key);
-      if (key.length < 18) return null;
-      for (const [other, movie] of byKey) {
-        if (other.length < 18) continue;
-        if (other.startsWith(key) || key.startsWith(other)) return movie;
+    function findMovie(keys) {
+      for (const key of keys) {
+        if (byKey.has(key)) return byKey.get(key);
+      }
+      for (const key of keys) {
+        if (key.length < 18) continue;
+        for (const [other, movie] of byKey) {
+          if (keysMatch(key, other)) return movie;
+        }
       }
       return null;
     }
     function remember(movie) {
-      [movie.title, movie.originalTitle].forEach((title) => {
-        const key = filmKey(title);
+      filmKeys(movie).forEach((key) => {
         if (key && !byKey.has(key)) byKey.set(key, movie);
       });
     }
     sourceMovies.forEach((source) => {
       const release = parseDayMonthYear(source.release);
-      const key = filmKey(source.title);
-      let movie = findMovie(key);
-      const cast = asList(source.cast);
+      const original = (source.originalTitle || "") && !repeatedWord(source.originalTitle)
+        ? source.originalTitle
+        : "";
+      let movie = findMovie([filmKey(source.title), filmKey(original)].filter(Boolean));
+      const profile = (data.filmProfiles || {})[source.code] || {};
+      const cast = asList(source.cast).length ? asList(source.cast) : asList(profile.cast);
       if (!movie) {
-        const original = source.originalTitle && !repeatedWord(source.originalTitle) ? source.originalTitle : "";
+        const original = (source.originalTitle || profile.originalTitle) && !repeatedWord(source.originalTitle || profile.originalTitle)
+          ? (source.originalTitle || profile.originalTitle)
+          : "";
         const future = release && release > today;
         movie = {
           id: `${vendor}-${source.code}`,
@@ -395,13 +585,14 @@
           vendors: { [vendor]: source.code },
           year: release ? Number(release.slice(0, 4)) : null,
           minutes: source.minutes || null,
-          director: source.director || null,
+          director: source.director || profile.director || null,
           cast,
           rating: source.rating || null,
           status: future ? "estreno" : "cartelera",
           releaseDate: future ? release : "",
           synopsis: source.synopsis || "",
-          links: {},
+          links: profile.links || {},
+          poster: cinemaPoster(source.poster),
         };
         movies.push(movie);
         remember(movie);
@@ -415,6 +606,10 @@
         if (!movie.originalTitle && source.originalTitle && !repeatedWord(source.originalTitle)) {
           movie.originalTitle = source.originalTitle;
         }
+        if ((!movie.links || !movie.links.imdb) && profile.links) movie.links = profile.links;
+        if (!movie.director && profile.director) movie.director = profile.director;
+        if (!movie.poster && source.poster) movie.poster = cinemaPoster(source.poster);
+        remember(movie);
       }
     });
     const movieByCode = new Map();
@@ -505,6 +700,7 @@
         releaseDate: status === "cartelera" ? "" : datePart(movie.openingDate),
         synopsis: synopsisBySlug.get(movie.slug) || "",
         links: profile.links || {},
+        poster: cinemaPoster(movie.posterUrl),
       };
     });
     const byCorporate = new Map(movies.map((movie) => [String(movie.corporateId), movie]));
@@ -582,6 +778,14 @@
     } catch (error) {
       vendorNotes.push("No se pudo leer Showcase, Atlas, Multiplex, Cinemacenter, el Gaumont ni Cinema Devoto.");
     }
+    try {
+      const response = await fetch(`js/cinepolis.json?t=${Date.now()}`);
+      const pack = response.ok ? await response.json() : null;
+      applyVendor(cinepolisCurrent(pack, argentinaToday()), "cinepolis", catalog, showtimes);
+    } catch (error) {
+      /* Sin lectura vigente, Cinépolis queda sin funciones. */
+    }
+    consolidateMovies(catalog, showtimes);
     data.today = argentinaToday();
     data.movies = catalog;
     data.showtimes = showtimes;
@@ -664,6 +868,11 @@
   function shortDate(iso) {
     const date = parts(iso);
     return `${WEEKDAYS_SHORT[date.getUTCDay()]} ${date.getUTCDate()}`;
+  }
+
+  function dateButtonLabel(iso) {
+    const date = parts(iso);
+    return `<span class="date-weekday">${esc(WEEKDAYS_SHORT[date.getUTCDay()])}</span><span class="date-day">${date.getUTCDate()}</span>`;
   }
 
   function endOfWeek(iso) {
@@ -870,12 +1079,38 @@
   }
 
   function sharedPromoLimit(shows) {
-    if (!viewingCinema() || !shows.length) return "";
+    if (!shows.length) return "";
     const notes = shows.map(promoLimit);
     return notes.every((note) => note && note === notes[0]) ? notes[0] : "";
   }
 
-  function showRow(show, { omitCinemaPromos = false, omitLimit = false } = {}) {
+  function promoIcon() {
+    return `<svg class="promo-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2.1 5.4A1.6 1.6 0 0 1 3.7 3.8h4.7c.3 0 .6.1.8.3l4.6 4.6a1.6 1.6 0 0 1 0 2.3l-3.1 3.1a1.6 1.6 0 0 1-2.3 0L3.8 9.5a1.1 1.1 0 0 1-.3-.8V5.4Zm2.8.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/></svg>`;
+  }
+
+  function promoKicker() {
+    return `<span class="promo-kicker">${promoIcon()}Promociones</span>`;
+  }
+
+  function cinemaPromoBox(cinema, shows) {
+    const promoLines = (cinema.promos || [])
+      .map((promo) => `<p class="promo">${esc(promo.label)}</p>`)
+      .join("");
+    const sharedLimit = sharedPromoLimit(shows);
+    const limitLine = sharedLimit ? `<p class="promo-limit">${esc(sharedLimit)}</p>` : "";
+    return {
+      html: promoLines || limitLine ? `<div class="group-promos">${promoKicker()}${promoLines}${limitLine}</div>` : "",
+      sharedLimit,
+    };
+  }
+
+  function showRow(show, {
+    omitCinemaPromos = false,
+    omitLimit = false,
+    omitCinema = false,
+    omitFormat = false,
+    omitLanguage = false,
+  } = {}) {
     const cinema = cinemaById.get(show.cinemaId);
     const promos = omitCinemaPromos
       ? ""
@@ -883,12 +1118,19 @@
     const limit = omitLimit ? "" : promoLimit(show);
     const limitHtml = limit ? `<span class="promo-limit">${esc(limit)}</span>` : "";
     const presale = show.presale ? '<span class="stamp">Preventa</span>' : "";
+    const cinemaLine = omitCinema
+      ? ""
+      : `<strong>${esc(cinema.name)}</strong><span>${esc(placeLine(cinema))}</span>`;
+    const formatText = omitFormat ? "" : formatLabel(show.format);
+    const languageText = omitLanguage ? "" : (LANG[show.language] || show.language);
+    const formatLine = [formatText, languageText].filter(Boolean).join(" · ");
+    const promoBits = `${promos}${limitHtml}`;
+    const promoBlock = promoBits ? `<span class="show-promos">${promoKicker()}${promoBits}</span>` : "";
     const body = `<span class="show-time">${esc(show.time)}</span>
       <span class="show-meta">
-        <strong>${esc(cinema.name)}</strong>
-        <span>${esc(placeLine(cinema))}</span>
-        <span>${esc(formatLabel(show.format))} · ${esc(LANG[show.language] || show.language)}</span>
-        ${presale}${promos}${limitHtml}
+        ${cinemaLine}
+        ${formatLine ? `<span class="show-format">${esc(formatLine)}</span>` : ""}
+        ${presale}${promoBlock}
       </span>`;
     if (show.post && typeof show.post.action === "string" && show.post.action.startsWith("https://")) {
       const fields = show.post.fields || {};
@@ -916,33 +1158,152 @@
     return count === 1 ? "Desplegar 1 horario" : `Desplegar ${count} horarios`;
   }
 
+  function groupOptions() {
+    if (state.format) return [];
+    const options = [
+      ["", "Horario"],
+    ];
+    if (!state.cinemaId) options.push(["cinema", "Cine"]);
+    options.push(["format", "Formato"], ["language", "Idioma"]);
+    return options;
+  }
+
+  function canGroupShows() {
+    return groupOptions().length > 0;
+  }
+
+  function activeGroupBy() {
+    if (!canGroupShows()) return "";
+    if (state.groupBy === "cinema" && state.cinemaId) return "";
+    return state.groupBy;
+  }
+
+  function sortShows(shows) {
+    return shows.slice().sort((a, b) => a.time.localeCompare(b.time) || a.format.localeCompare(b.format));
+  }
+
+  function formatGroupRank(format) {
+    const tokens = formatTokens(format);
+    if (tokens.includes("2D") && tokens.length === 1) return 10;
+    if (tokens.includes("2D") && !tokens.includes("3D") && !tokens.includes("4D")) return 20;
+    if (tokens.includes("3D") && tokens.length === 1) return 30;
+    if (tokens.includes("3D") && !tokens.includes("4D")) return 40;
+    if (tokens.includes("4D")) return 50;
+    if (tokens.includes("IMAX")) return 60;
+    return 70;
+  }
+
+  function groupedShows(shows) {
+    const ordered = sortShows(shows);
+    const groupBy = activeGroupBy();
+    if (!groupBy) return [{ key: "", label: "", hint: "", shows: ordered }];
+    const groups = new Map();
+    ordered.forEach((show) => {
+      const cinema = cinemaById.get(show.cinemaId);
+      let key = "";
+      let label = "";
+      let hint = "";
+      if (groupBy === "cinema") {
+        key = cinema.id;
+        label = cinema.name;
+        hint = placeLine(cinema);
+      } else if (groupBy === "format") {
+        key = formatLabel(show.format);
+        label = key;
+      } else {
+        key = show.language;
+        label = LANG[show.language] || show.language;
+      }
+      if (!groups.has(key)) groups.set(key, { key, label, hint, format: show.format, shows: [] });
+      groups.get(key).shows.push(show);
+    });
+    return [...groups.values()].sort((a, b) => {
+      if (groupBy === "format") {
+        const byRank = formatGroupRank(a.format) - formatGroupRank(b.format);
+        if (byRank !== 0) return byRank;
+      }
+      if (groupBy === "language") {
+        const order = { doblada: 0, original: 1 };
+        const byLang = (order[a.key] ?? 9) - (order[b.key] ?? 9);
+        if (byLang !== 0) return byLang;
+      }
+      return a.label.localeCompare(b.label, "es");
+    });
+  }
+
+  function groupBar() {
+    const options = groupOptions();
+    if (!options.length) return "";
+    const active = activeGroupBy();
+    return `<div class="group-bar" role="group" aria-label="Agrupar horarios">
+      <span>Agrupar</span>
+      ${options.map(([value, label]) => {
+        const pressed = active === value ? "true" : "false";
+        return `<button type="button" data-group="${esc(value)}" aria-pressed="${pressed}">${esc(label)}</button>`;
+      }).join("")}
+    </div>`;
+  }
+
+  function groupFoldId(movieId, groupBy, groupKey) {
+    return `${movieId}::${groupBy}::${groupKey}`;
+  }
+
+  function showsMarkup(movieId, shows, sharedLimit) {
+    const groupBy = activeGroupBy();
+    return groupedShows(shows).map((group) => {
+      const cinemaGroup = groupBy === "cinema" ? cinemaById.get(group.key) : null;
+      const promoBox = cinemaGroup ? cinemaPromoBox(cinemaGroup, group.shows) : { html: "", sharedLimit: "" };
+      const rows = group.shows.map((show) => showRow(show, {
+        omitCinemaPromos: viewingCinema() || groupBy === "cinema",
+        omitLimit: Boolean(sharedLimit) || Boolean(promoBox.sharedLimit),
+        omitCinema: groupBy === "cinema",
+        omitFormat: groupBy === "format",
+        omitLanguage: groupBy === "language",
+      })).join("");
+      if (!groupBy) return rows;
+      const foldId = groupFoldId(movieId, groupBy, group.key);
+      const open = state.openGroups.has(foldId);
+      const hint = group.hint ? `<span>${esc(group.hint)}</span>` : "";
+      const action = open ? "Minimizar" : "Expandir";
+      return `<section class="show-group${open ? "" : " collapsed"}">
+        <h4>
+          <button type="button" class="group-toggle" data-group-toggle="${esc(foldId)}" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(`${action} ${group.label}`)}">
+            <span class="group-arrow" aria-hidden="true">${open ? "▾" : "▴"}</span>
+            <span class="group-name">${esc(group.label)}</span>
+            ${hint}
+          </button>
+        </h4>
+        ${promoBox.html}
+        <div class="shows">${rows}</div>
+      </section>`;
+    }).join("");
+  }
+
   function movieCard(movie, shows, collapsible) {
     const year = movie.year ? `<span class="year">${movie.year}</span>` : "";
     const release = movie.releaseDate ? `<p class="release">Estreno ${esc(releaseLabel(movie.releaseDate))}</p>` : "";
-    const ordered = shows
-      .slice()
-      .sort((a, b) => a.time.localeCompare(b.time) || a.format.localeCompare(b.format));
-    const sharedLimit = sharedPromoLimit(ordered);
-    const limitLine = sharedLimit ? `<p class="promo-limit">${esc(sharedLimit)}</p>` : "";
-    const list = ordered
-      .map((show) => showRow(show, {
-        omitCinemaPromos: viewingCinema(),
-        omitLimit: Boolean(sharedLimit),
-      }))
-      .join("");
+    const ordered = sortShows(shows);
+    const sharedLimit = viewingCinema() ? sharedPromoLimit(ordered) : "";
+    const limitLine = sharedLimit ? `<div class="movie-promos">${promoKicker()}<p class="promo-limit">${esc(sharedLimit)}</p></div>` : "";
+    const list = showsMarkup(movie.id, ordered, sharedLimit);
+    const tools = groupBar();
+    const body = `${tools}<div class="shows${activeGroupBy() ? " grouped" : ""}">${list}</div>`;
     const open = state.openMovies.has(movie.id);
     const schedule = collapsible
       ? `<details class="shows-fold" data-movie="${esc(movie.id)}"${open ? " open" : ""}>
           <summary>${esc(showsLabel(ordered.length, open))}</summary>
-          <div class="shows">${list}</div>
+          ${body}
         </details>`
-      : `<div class="shows">${list}</div>`;
+      : body;
     return `<article class="movie" id="movie-${esc(movie.id)}">
       <header>
-        <h3>${esc(movie.title)} ${year}</h3>
-        ${originalLine(movie)}
-        ${release}
-        ${limitLine}
+        ${posterImg(movie)}
+        <div>
+          <h3>${esc(movie.title)} ${year}</h3>
+          ${originalLine(movie)}
+          ${release}
+          ${limitLine}
+        </div>
       </header>
       ${ficha(movie)}
       ${schedule}
@@ -954,10 +1315,13 @@
     const release = movie.releaseDate ? `<p class="release">Estreno ${esc(releaseLabel(movie.releaseDate))}</p>` : "";
     return `<article class="movie quiet" id="movie-${esc(movie.id)}">
       <header>
-        <h3>${esc(movie.title)} ${year}</h3>
-        ${originalLine(movie)}
-        ${release}
-        <p class="status">${esc(message)}</p>
+        ${posterImg(movie)}
+        <div>
+          <h3>${esc(movie.title)} ${year}</h3>
+          ${originalLine(movie)}
+          ${release}
+          <p class="status">${esc(message)}</p>
+        </div>
       </header>
       ${ficha(movie)}
     </article>`;
@@ -994,7 +1358,9 @@
       : cinema.boxNote;
     const liveNote = cinema.manual
       ? `<p>Esta sala no publica una grilla que se pueda actualizar sola.${cinema.prices ? " La dirección y los precios siguen en la ficha." : ""}</p>`
-      : "";
+      : cinema.vendor === "cinepolis" && cinepolisPending()
+        ? cinepolisNotice(cinema)
+        : "";
     const maps = httpsUrl(cinema.maps);
     const mapAnchor = maps
       ? `<a href="${esc(maps)}" target="_blank" rel="noopener noreferrer">Ver en el mapa</a>`
@@ -1006,7 +1372,7 @@
       <p class="where"><span>${esc(cinema.address)}</span>${mapAnchor}</p>
       <div class="folds">
         ${fold("Estacionamiento", cinema.parking ? `<p>${esc(cinema.parking)}</p>` : "")}
-        ${fold("Promos", promoItems)}
+        ${fold("Promociones", promoItems)}
         ${fold("Precios", priceTable(cinema))}
       </div>
       ${liveNote}
@@ -1059,9 +1425,16 @@
 
   function render() {
     if (phase !== "ready") {
-      els.results.innerHTML = `<p class="empty">${esc(phase === "failed" ? liveError : "Consultando la cartelera de CABA y el Gran Buenos Aires…")}</p>`;
+      if (phase === "failed") {
+        els.results.removeAttribute("aria-busy");
+        els.results.innerHTML = `<p class="empty">${esc(liveError)}</p>`;
+      } else {
+        els.results.setAttribute("aria-busy", "true");
+        els.results.innerHTML = `<p class="empty loading"><span class="spinner" aria-hidden="true"></span><span>Consultando la cartelera de CABA y el Gran Buenos Aires…</span></p>`;
+      }
       return;
     }
+    els.results.removeAttribute("aria-busy");
     if (!dates.includes(state.date)) {
       state.date = dates.includes(data.today) ? data.today : (dates[0] || data.today);
     }
@@ -1089,19 +1462,23 @@
       .map((iso) => {
         const presale = presaleOnlyDay(iso);
         const current = iso === state.date ? ' aria-current="date"' : "";
-        return `<button type="button" data-date="${iso}"${current}>${esc(shortDate(iso))}${presale ? "<small>Preventa</small>" : ""}</button>`;
+        return `<button type="button" data-date="${iso}" aria-label="${esc(shortDate(iso))}"${current}>${dateButtonLabel(iso)}${presale ? "<small>Preventa</small>" : ""}</button>`;
       })
       .join("");
 
     const cinema = state.cinemaId ? cinemaById.get(state.cinemaId) : null;
+    const cinepolisBlank = cinepolisSearchOpen() && cinepolisPending();
     const emptyCopy = !valid
       ? "Ajustá el rango horario para ver funciones."
       : cinema && cinema.manual
         ? "Esta sala no publica una grilla automática."
-        : "Ninguna función coincide con estos filtros.";
+        : cinepolisBlank
+          ? "Cinépolis todavía no tiene funciones de esta semana."
+          : "Ninguna función coincide con estos filtros.";
     const dayCards = cards.length
       ? cards.map(([movieId, movieShows]) => movieCard(movieById.get(movieId), movieShows, cards.length > 1)).join("")
       : `<p class="empty">${esc(emptyCopy)}</p>`;
+    const cinepolisBlock = !state.cinemaId && cinepolisBlank ? cinepolisNotice(null) : "";
 
     const otherPresale = data.showtimes.filter((show) => presaleOnlyDay(show.date) && show.date !== state.date && showMatches(show, { ignoreDate: true }));
     const presaleDates = [...new Set(otherPresale.map((show) => show.date))].sort();
@@ -1133,6 +1510,7 @@
       : "";
 
     els.results.innerHTML = `${cinemaSheet()}
+      ${cinepolisBlock}
       <div class="daybar">
         <div class="dates" role="group" aria-label="Día">${dateButtons}</div>
         <p class="count">${esc(`${countLabel} · ${longDate(state.date)}${updatedAt ? ` · actualizado a las ${argentinaTime(updatedAt)}` : ""}${liveError ? ` · ${liveError}` : ""}`)}</p>
@@ -1141,6 +1519,10 @@
       ${presaleBlock}
       ${upcomingBlock}
       ${archiveBlock}`;
+
+    els.results.querySelectorAll("img.poster").forEach((img) => {
+      img.addEventListener("error", () => img.remove());
+    });
 
     els.results.querySelectorAll("details.shows-fold").forEach((fold) => {
       fold.addEventListener("toggle", () => {
@@ -1299,6 +1681,28 @@
       render();
       return;
     }
+    const groupButton = event.target.closest("[data-group]");
+    if (groupButton) {
+      state.groupBy = groupButton.dataset.group || "";
+      render();
+      return;
+    }
+    const groupToggle = event.target.closest("[data-group-toggle]");
+    if (groupToggle) {
+      const foldId = groupToggle.dataset.groupToggle;
+      const section = groupToggle.closest(".show-group");
+      const open = groupToggle.getAttribute("aria-expanded") === "true";
+      const label = groupToggle.querySelector(".group-name");
+      const name = label ? label.textContent : "";
+      if (open) state.openGroups.delete(foldId);
+      else state.openGroups.add(foldId);
+      groupToggle.setAttribute("aria-expanded", open ? "false" : "true");
+      groupToggle.setAttribute("aria-label", `${open ? "Expandir" : "Minimizar"} ${name}`);
+      const arrow = groupToggle.querySelector(".group-arrow");
+      if (arrow) arrow.textContent = open ? "▴" : "▾";
+      if (section) section.classList.toggle("collapsed", open);
+      return;
+    }
     const box = event.target.closest("[data-box]");
     if (box) openBox(box.dataset.box);
     if (event.target.closest("[data-clear-cinema]")) {
@@ -1308,6 +1712,32 @@
   });
 
   els.dialogClose.addEventListener("click", () => els.dialog.close());
+
+  const themeToggle = document.getElementById("theme-toggle");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+
+  function currentTheme() {
+    return document.documentElement.dataset.theme === "light" ? "light" : "night";
+  }
+
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "night";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("cartelera-theme", next); } catch (error) {}
+    if (themeMeta) themeMeta.setAttribute("content", next === "light" ? "#efe6d6" : "#070b14");
+    if (!themeToggle) return;
+    const night = next === "night";
+    themeToggle.setAttribute("aria-pressed", night ? "true" : "false");
+    themeToggle.textContent = night ? "Modo claro" : "Modo noche";
+    themeToggle.setAttribute("aria-label", night ? "Cambiar a modo claro" : "Cambiar a modo noche");
+  }
+
+  applyTheme(currentTheme());
+  if (themeToggle) {
+    themeToggle.addEventListener("click", () => {
+      applyTheme(currentTheme() === "night" ? "light" : "night");
+    });
+  }
 
   document.getElementById("search-form").addEventListener("submit", (event) => event.preventDefault());
   document.getElementById("filters").addEventListener("submit", (event) => event.preventDefault());

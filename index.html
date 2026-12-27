@@ -1,23 +1,43 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="night">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070b14">
   <title>Cartelera — funciones en Argentina</title>
+  <script>
+    try {
+      var storedTheme = localStorage.getItem("cartelera-theme");
+      if (storedTheme === "light" || storedTheme === "night") {
+        document.documentElement.dataset.theme = storedTheme;
+      }
+      var themeColor = document.querySelector('meta[name="theme-color"]');
+      if (themeColor) {
+        themeColor.setAttribute("content", document.documentElement.dataset.theme === "light" ? "#efe6d6" : "#070b14");
+      }
+    } catch (error) {}
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Outfit:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=6">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css?v=18">
 </head>
 <body>
   <header class="masthead">
     <div class="wrap">
-      <p class="eyebrow">Cartelera argentina</p>
+      <div class="masthead-bar">
+        <p class="eyebrow">Cartelera argentina</p>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="true">Modo claro</button>
+      </div>
       <h1>Qué se puede ver</h1>
       <p class="lede">Cines de CABA y el Gran Buenos Aires en la misma grilla. Filtrá por lugar, idioma, formato, horario y promo.</p>
-      <p class="sample" id="sample">Al abrir la página, y otra vez cada 15 minutos, se lee la cartelera de Cinemark, Showcase, Atlas, Multiplex, Cinemacenter Florencio Varela, Cinema Devoto y el Cine Gaumont. Cada función abre esa película en el cine. El MALBA y la Sala Lugones siguen en la lista: sus sitios no publican una grilla que se pueda actualizar sola. Cinépolis publica la programación, pero su sitio bloquea la lectura automática.</p>
+      <details class="sample" id="sample">
+        <summary>Al abrir la página, y otra vez cada 15 minutos, se lee la cartelera de Cinemark, Showcase, Atlas, Multiplex…</summary>
+        <p>Al abrir la página, y otra vez cada 15 minutos, se lee la cartelera de Cinemark, Showcase, Atlas, Multiplex, Cinemacenter Florencio Varela, Cinema Devoto y el Cine Gaumont. Cada función abre esa película en el cine. El MALBA y la Sala Lugones siguen en la lista: sus sitios no publican una grilla que se pueda actualizar sola. Cinépolis se suma con una lectura semanal de su sitio. Si esa lectura no se hizo, Cinépolis queda sin funciones esa semana y el resto de los cines sigue actualizándose solo.</p>
+      </details>
       <form class="search" id="search-form" role="search" autocomplete="off">
         <label class="sr" for="q">Buscar película o cine</label>
+        <span class="search-icon" aria-hidden="true"></span>
         <input id="q" type="search" placeholder="Buscá una película o un cine" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list">
         <ul id="suggest" role="listbox" hidden></ul>
       </form>
@@ -69,7 +89,9 @@
       </label>
       <button id="clear" type="button">Limpiar filtros</button>
     </form>
-    <section id="results" aria-live="polite"></section>
+    <section id="results" aria-live="polite" aria-busy="true">
+      <p class="empty loading"><span class="spinner" aria-hidden="true"></span><span>Consultando la cartelera de CABA y el Gran Buenos Aires…</span></p>
+    </section>
   </main>
   <dialog id="box-dialog" aria-labelledby="box-title">
     <h2 id="box-title"></h2>
@@ -91,7 +113,7 @@
       border: 0;
     }
   </style>
-  <script src="js/data.js?v=10"></script>
-  <script src="js/app.js?v=13"></script>
+  <script src="js/data.js?v=12"></script>
+  <script src="js/app.js?v=28"></script>
 </body>
 </html>

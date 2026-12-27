@@ -145,6 +145,8 @@ function Get-Devoto {
       if ([string]$movie.premierDate -match '^(\d{2})-(\d{2})-(\d{4})$') { $release = "$($Matches[1])/$($Matches[2])/$($Matches[3])" }
       $minutes = $null
       if ([string]$movie.totalRuntime -match '^\d+$') { $minutes = [int]$movie.totalRuntime }
+      $poster = ""
+      if ([string]$movie.posterUrl -match '^https://adminweb\.cinemadevoto\.com\.ar/media/posters/') { $poster = [string]$movie.posterUrl }
       $movies.Add(@{
         code = $code
         title = [string]$movie.title
@@ -155,6 +157,7 @@ function Get-Devoto {
         director = $directors
         cast = @($cast)
         release = $release
+        poster = $poster
       })
     }
     foreach ($day in @($movie.showTimes)) {
@@ -212,6 +215,7 @@ function Read-AtlasFilm([string]$html) {
     director = ""
     cast = @()
     minutes = $null
+    poster = ""
   }
   if (-not $html) { return $film }
   $block = [regex]::Match($html, '(?s)<script type="application/ld\+json">(.*?)</script>')
@@ -225,6 +229,7 @@ function Read-AtlasFilm([string]$html) {
       if ($node.alternateName) { $film.originalTitle = [string]$node.alternateName }
       if ($node.description) { $film.synopsis = [string]$node.description }
       if ($node.contentRating) { $film.rating = [string]$node.contentRating }
+      if ([string]$node.image -match '^https://(www\.)?atlascines\.com/images/posters/') { $film.poster = [string]$node.image }
       if ([string]$node.duration -match 'PT(?:(\d+)H)?(?:(\d+)M)?') {
         $hours = 0
         $mins = 0
@@ -330,6 +335,7 @@ function Get-Atlas {
           director = ""
           cast = @()
           release = $release
+          poster = ""
           page = $filmPage
         }
         if ($filmPage -match '^https://www\.atlascines\.com/pelicula/') { [void]$pageUrls.Add($filmPage) }
@@ -347,6 +353,7 @@ function Get-Atlas {
     if ($film.director) { $movie.director = $film.director }
     if (@($film.cast).Count -gt 0) { $movie.cast = @($film.cast) }
     if ($film.minutes) { $movie.minutes = $film.minutes }
+    if ($film.poster) { $movie.poster = $film.poster }
     $movies.Add(@{
       code = $movie.code
       title = $movie.title
@@ -357,6 +364,7 @@ function Get-Atlas {
       director = $movie.director
       cast = @($movie.cast)
       release = $movie.release
+      poster = [string]$movie.poster
     })
   }
   if ($shows.Count -eq 0) { throw "Atlas no publico funciones" }
@@ -386,6 +394,10 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
     $directors = @(Unwrap $detail.directores | Where-Object { $_ })
     $cast = @(Unwrap $detail.actores | Where-Object { $_ })
     $synopsis = if ($detail.sinopsis) { [string]$detail.sinopsis } else { [string]$detail.sinopsisCorta }
+    $poster = ""
+    if ([string]$detail.imagen -match '^[A-Za-z0-9._-]+\.(jpg|jpeg|png|webp)$') {
+      $poster = "https://www.multiplex.com.ar/images/posters/$($detail.imagen)"
+    }
     $movies.Add(@{
       code = "$code"
       title = [string]$detail.titulo
@@ -396,6 +408,7 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
       director = ($directors -join ", ")
       cast = @($cast)
       release = [string]$detail.estreno
+      poster = $poster
     })
     $complexes = Unwrap (Convert-JsonSafe $bodies["$base/Peliculas/GetComplejosParaPelicula?codPelicula=$code"])
     foreach ($complex in $complexes) {
@@ -495,6 +508,8 @@ function Get-Showcase {
       }
     }
     if ($shows.Count -gt $countBefore) {
+      $poster = ""
+      if ([string]$film.id -match '^\d+$') { $poster = "https://static.voyalcine.net/Uploads/i$($film.id).jpg" }
       $movies.Add(@{
         code = "$($film.id)"
         title = [string]$tree.name
@@ -505,6 +520,7 @@ function Get-Showcase {
         director = ""
         cast = @()
         release = ""
+        poster = $poster
       })
     }
   }
@@ -538,6 +554,11 @@ function Get-Cinemacenter {
   $movies = New-Object System.Collections.Generic.List[object]
   $shows = New-Object System.Collections.Generic.List[object]
   $byTitle = @{}
+  $posterByTitle = @{}
+  foreach ($card in [regex]::Matches($page, 'img_movies/(\d+)_img1\.jpg[\s\S]{0,280}?cartelera#\d+">([^<]+)</a>')) {
+    $posterKey = [regex]::Replace($card.Groups[2].Value.ToLower(), "[^a-z0-9]", "")
+    $posterByTitle[$posterKey] = "https://www.cinemacenter.com.ar/img_movies/$($card.Groups[1].Value)_img1.jpg"
+  }
   $links = [regex]::Matches($page, "seleccionarMovie\('([^']*)','([^']*)',(\d+),(\d+),(\d+)\)"">([^<]+)</a>")
   $variants = New-Object System.Collections.Generic.List[object]
   foreach ($link in $links) {
@@ -545,6 +566,9 @@ function Get-Cinemacenter {
     $key = $parsed.title.ToLower()
     if (-not $byTitle.ContainsKey($key)) {
       $byTitle[$key] = [string]$link.Groups[4].Value
+      $poster = ""
+      $posterKey = [regex]::Replace($parsed.title.ToLower(), "[^a-z0-9]", "")
+      if ($posterByTitle.ContainsKey($posterKey)) { $poster = [string]$posterByTitle[$posterKey] }
       $movies.Add(@{
         code = [string]$link.Groups[4].Value
         title = $parsed.title
@@ -555,6 +579,7 @@ function Get-Cinemacenter {
         director = ""
         cast = @()
         release = ""
+        poster = $poster
       })
     }
     [void]$variants.Add(@{
@@ -655,6 +680,10 @@ function Get-Gaumont {
         }
         $minutes = 0
         [void][int]::TryParse([string]$film.peliculas_duracion, [ref]$minutes)
+        $poster = ""
+        if ([string]$film.imagen -match '^https://firebasestorage\.googleapis\.com/v0/b/cinexo-lastipas\.appspot\.com/o/Peliculas') {
+          $poster = [string]$film.imagen
+        }
         $movies[$code] = @{
           code = $code
           title = [string]$film.peliculas_nombre
@@ -664,6 +693,7 @@ function Get-Gaumont {
           rating = $rating
           synopsis = (([string]$film.peliculas_sinopsis) -replace '\s+', ' ').Trim()
           release = [string]$film.fecha_estreno
+          poster = $poster
         }
       }
       $screen = Convert-ScreenFormat ([string]$show.formato)
@@ -817,6 +847,7 @@ $types = @{
   ".html" = "text/html; charset=utf-8"
   ".js" = "text/javascript; charset=utf-8"
   ".css" = "text/css; charset=utf-8"
+  ".json" = "application/json; charset=utf-8"
 }
 
 while ($listener.IsListening) {
