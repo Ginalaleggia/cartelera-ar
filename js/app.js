@@ -60,6 +60,8 @@
     timeHint: document.getElementById("time-hint"),
     results: document.getElementById("results"),
     clear: document.getElementById("clear"),
+    filters: document.getElementById("filters"),
+    filtersToggle: document.getElementById("filters-toggle"),
     dialog: document.getElementById("box-dialog"),
     dialogTitle: document.getElementById("box-title"),
     dialogBody: document.getElementById("box-body"),
@@ -89,6 +91,53 @@
   function originalLine(movie) {
     if (!movie.originalTitle || norm(movie.originalTitle) === norm(movie.title)) return "";
     return `<p class="original">Título original: ${esc(movie.originalTitle)}</p>`;
+  }
+
+  function ratingLabel(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    const key = norm(raw).replace(/[^a-z0-9+]+/g, "");
+    if (key === "g" || key === "atp" || key.includes("audienciageneral") || key.includes("todopublico")) return "G";
+    if (key === "sp" || key.startsWith("spsupervision") || key.includes("supervisionparental")) return "SP";
+    if (key === "r13" || key === "+13" || key === "sam13" || key.includes("mayoresde13")) return "R-13";
+    if (key === "r17" || key === "+17" || key === "+16" || key === "sam16" || key === "sam18" || key.includes("mayoresde17") || key.includes("mayoresde16")) return "R-17";
+    if (key === "c" || key === "c18") return "C";
+    return raw;
+  }
+
+  function movieFacts(movie) {
+    const bits = [];
+    if (movie.minutes) bits.push(`${movie.minutes} min`);
+    const rating = ratingLabel(movie.rating);
+    if (rating) bits.push(rating);
+    return bits.length ? `<p class="facts">${esc(bits.join(" · "))}</p>` : "";
+  }
+
+  function youtubeUrl(url) {
+    const safe = httpsUrl(url);
+    if (!safe) return "";
+    return /^https:\/\/(www\.)?(youtube\.com\/watch\?v=|youtu\.be\/)/.test(safe) ? safe : "";
+  }
+
+  function trailerLine(movie) {
+    const url = youtubeUrl(movie.trailer);
+    if (!url) return "";
+    const label = movie.trailerKind === "subtitulado" ? "Tráiler subtitulado" : "Tráiler";
+    return `<p class="trailer"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a></p>`;
+  }
+
+  function trailerKey(value) {
+    return norm(value).replace(/[^a-z0-9]+/g, " ").trim();
+  }
+
+  function applyTrailers(trailers) {
+    if (!trailers) return;
+    data.movies.forEach((movie) => {
+      const hit = trailers[trailerKey(movie.title)] || trailers[trailerKey(movie.originalTitle)];
+      if (!hit || !youtubeUrl(hit.url)) return;
+      movie.trailer = hit.url;
+      movie.trailerKind = hit.kind || "";
+    });
   }
 
   function esc(value) {
@@ -406,7 +455,7 @@
 
   function mergeMovie(keep, drop) {
     keep.vendors = { ...(drop.vendors || {}), ...(keep.vendors || {}) };
-    ["originalTitle", "director", "synopsis", "poster", "rating", "minutes", "year"].forEach((field) => {
+    ["originalTitle", "director", "synopsis", "poster", "rating", "minutes", "year", "trailer", "trailerKind"].forEach((field) => {
       if (!keep[field] && drop[field]) keep[field] = drop[field];
     });
     if ((!keep.cast || !keep.cast.length) && drop.cast && drop.cast.length) keep.cast = drop.cast;
@@ -786,6 +835,7 @@
       /* Sin lectura vigente, Cinépolis queda sin funciones. */
     }
     consolidateMovies(catalog, showtimes);
+    if (hostedPack) applyTrailers(hostedPack.trailers);
     data.today = argentinaToday();
     data.movies = catalog;
     data.showtimes = showtimes;
@@ -809,6 +859,18 @@
     updatedAt = hostedPack && hostedPack.generatedAt ? new Date(hostedPack.generatedAt) : new Date();
   }
 
+  async function loadTrailers() {
+    if (hostedPack) return;
+    try {
+      const response = await fetch("/api/trailers");
+      if (!response.ok) return;
+      applyTrailers(await response.json());
+      render();
+    } catch (error) {
+      /* Sin trailer, la ficha y los horarios siguen disponibles. */
+    }
+  }
+
   async function refresh() {
     if (refreshing) return;
     refreshing = true;
@@ -826,6 +888,7 @@
       refreshing = false;
     }
     render();
+    if (phase === "ready") loadTrailers();
   }
 
   function purchaseUrl(show) {
@@ -1046,7 +1109,7 @@
       ["Duración", movie.minutes ? `${movie.minutes} min` : "El cine no publica la duración"],
       ["Director", movie.director || "El cine no publica el director"],
       [movie.castLabel || "Actores", movie.cast.length ? movie.cast.join(", ") : "El cine no publica el elenco"],
-      ["Clasificación", movie.rating || "El cine no publica la clasificación"],
+      ["Clasificación", ratingLabel(movie.rating) || "El cine no publica la clasificación"],
     ];
     const synopsis = movie.synopsis
       ? movie.synopsis.split(/\n+/).filter(Boolean).map((paragraph) => `<p>${esc(paragraph.trim())}</p>`).join("")
@@ -1300,7 +1363,9 @@
         ${posterImg(movie)}
         <div>
           <h3>${esc(movie.title)} ${year}</h3>
+          ${movieFacts(movie)}
           ${originalLine(movie)}
+          ${trailerLine(movie)}
           ${release}
           ${limitLine}
         </div>
@@ -1318,7 +1383,9 @@
         ${posterImg(movie)}
         <div>
           <h3>${esc(movie.title)} ${year}</h3>
+          ${movieFacts(movie)}
           ${originalLine(movie)}
+          ${trailerLine(movie)}
           ${release}
           <p class="status">${esc(message)}</p>
         </div>
@@ -1423,7 +1490,19 @@
     }
   }
 
+  function activeFilterCount() {
+    return [state.q, state.provinceId, state.localityId, state.cinemaId, state.language, state.format, state.promo, state.from, state.to]
+      .filter(Boolean).length;
+  }
+
+  function syncFiltersToggle() {
+    if (!els.filtersToggle) return;
+    const count = activeFilterCount();
+    els.filtersToggle.textContent = count ? `Filtros · ${count}` : "Filtros";
+  }
+
   function render() {
+    syncFiltersToggle();
     if (phase !== "ready") {
       if (phase === "failed") {
         els.results.removeAttribute("aria-busy");
@@ -1741,6 +1820,12 @@
 
   document.getElementById("search-form").addEventListener("submit", (event) => event.preventDefault());
   document.getElementById("filters").addEventListener("submit", (event) => event.preventDefault());
+  if (els.filtersToggle) {
+    els.filtersToggle.addEventListener("click", () => {
+      const open = els.filters.classList.toggle("open");
+      els.filtersToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
 
   fillProvinces();
   syncLocalityControl();

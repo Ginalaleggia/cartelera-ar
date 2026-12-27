@@ -14,6 +14,7 @@ $script:http.Timeout = [TimeSpan]::FromSeconds(30)
 [void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
 [void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "es-AR,es;q=0.9")
 $ambaCache = @{ At = [datetime]::MinValue; Json = "" }
+$trailerCache = @{ At = [datetime]::MinValue; Json = "" }
 
 function Get-ArgentinaToday {
   $tz = [TimeZoneInfo]::FindSystemTimeZoneById("Argentina Standard Time")
@@ -42,8 +43,12 @@ function Get-ManyTexts([string[]]$urls) {
     foreach ($url in $slice) {
       $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
       $origin = ([uri]$url).GetLeftPart([System.UriPartial]::Authority)
-      [void]$request.Headers.TryAddWithoutValidation("Referer", "$origin/")
-      [void]$request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest")
+      if ($url -notmatch 'youtube\.com') {
+        [void]$request.Headers.TryAddWithoutValidation("Referer", "$origin/")
+        [void]$request.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest")
+      }
+      if ($url -match 'cinemark\.com\.ar') { [void]$request.Headers.TryAddWithoutValidation("country", "AR") }
+      if ($url -match 'youtube\.com') { [void]$request.Headers.TryAddWithoutValidation("Cookie", "CONSENT=YES+1") }
       [void]$tasks.Add($script:http.SendAsync($request))
     }
     $taskArray = $tasks.ToArray()
@@ -61,6 +66,21 @@ function Get-ManyTexts([string[]]$urls) {
         $why = if ($task.Exception) { $task.Exception.GetBaseException().Message } else { [string]$task.Status }
         Write-Host "fallo $($slice[$j]) $why"
       }
+    }
+  }
+  foreach ($url in @($list | Where-Object { $_ -match 'youtube\.com' -and -not $map.ContainsKey($_) })) {
+    Start-Sleep -Milliseconds 200
+    try {
+      $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $url)
+      [void]$request.Headers.TryAddWithoutValidation("Cookie", "CONSENT=YES+1")
+      $response = $script:http.SendAsync($request).GetAwaiter().GetResult()
+      if ($response.IsSuccessStatusCode) {
+        $map[$url] = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      } else {
+        Write-Host "reintento $($url) $([int]$response.StatusCode)"
+      }
+    } catch {
+      Write-Host "reintento $($url) $($_.Exception.Message)"
     }
   }
   return $map
@@ -718,6 +738,339 @@ function Pack-Vendor($block) {
   return @{ movies = @($block.movies); showtimes = @($block.showtimes) }
 }
 
+function Norm-Title([string]$value) {
+  $formD = ([string]$value).Normalize([Text.NormalizationForm]::FormD)
+  $builder = New-Object System.Text.StringBuilder
+  foreach ($char in $formD.ToCharArray()) {
+    if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($char) -ne [Globalization.UnicodeCategory]::NonSpacingMark) {
+      [void]$builder.Append($char)
+    }
+  }
+  return (($builder.ToString().ToLowerInvariant() -replace '[^a-z0-9]+', ' ').Trim())
+}
+
+function Youtube-Id([string]$url) {
+  $text = [string]$url
+  if ($text -match '(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/)([A-Za-z0-9_-]{11})') { return $Matches[1] }
+  return ""
+}
+
+function Youtube-Watch([string]$id) {
+  if ($id -match '^[A-Za-z0-9_-]{11}$') { return "https://www.youtube.com/watch?v=$id" }
+  return ""
+}
+
+function Get-YoutubeTitle([string]$id) {
+  $watch = Youtube-Watch $id
+  if (-not $watch) { return "" }
+  try {
+    $json = $script:http.GetStringAsync("https://www.youtube.com/oembed?format=json&url=$([uri]::EscapeDataString($watch))").GetAwaiter().GetResult()
+    $parsed = Convert-JsonSafe $json
+    return [string]$parsed.title
+  } catch {
+    return ""
+  }
+}
+
+function Get-TrailerKind([string]$title) {
+  $text = Norm-Title $title
+  if ($text -match 'subtitul|(^| )sub( |$)') { return "subtitulado" }
+  if ($text -match 'doblad|(^| )dob( |$)|espanol latino|castellano') { return "doblado" }
+  return "original"
+}
+
+function Test-TrailerTitle([string]$title) {
+  $text = Norm-Title $title
+  if ($text -match 'reaction|reaccion|explicad|final explicado|easter egg|behind the scenes|detras de') { return $false }
+  return $text -match 'trailer|traileres|teaser'
+}
+
+function Test-OfficialChannel([string]$channel) {
+  $text = Norm-Title $channel
+  return $text -match 'disney|warner|sony|universal|paramount|uip|fox|marvel|bf distribution|buena vista|diamond|century|dreamworks|lionsgate|andes|maco|imagen|imagem|cinecolor|distribution|pictures|studios|latinoamerica|latam|a24|neon|hbo|netflix|mubi|searchlight|focus features|mgm|cinepolis|moving pics|campo cine|cineteca|gps audiovisual|multiplex|cinemark|gaumont|showcase'
+}
+
+function Test-SameFilmTitle([string]$left, [string]$right) {
+  $a = Norm-Title $left
+  $b = Norm-Title $right
+  if (-not $a -or -not $b) { return $false }
+  if ($a -eq $b) { return $true }
+  $gap = [Math]::Abs($a.Length - $b.Length)
+  if ($gap -gt 3) { return $false }
+  return $a.StartsWith($b) -or $b.StartsWith($a)
+}
+
+function Test-TrailerMatch([string]$trailerTitle, [string]$title, [string]$originalTitle) {
+  $hay = Norm-Title $trailerTitle
+  if (-not $hay) { return $false }
+  $stop = @('el','la','los','las','de','del','the','a','an','y','and','en','un','una','of','movie','pelicula')
+  foreach ($name in @($title, $originalTitle)) {
+    $full = Norm-Title $name
+    if (-not $full) { continue }
+    $phrase = [regex]::Match($hay, "(^| )$([regex]::Escape($full))(?=$| )")
+    if ($phrase.Success) {
+      $before = $hay.Substring(0, $phrase.Index).Trim()
+      $prev = @($before -split ' ' | Where-Object { $_ }) | Select-Object -Last 1
+      $rest = $hay.Substring($phrase.Index + $phrase.Length).Trim()
+      $next = @($rest -split ' ' | Where-Object { $_ }) | Select-Object -First 1
+      $leadOk = -not $prev -or $prev -match '^(trailer|traileres|teaser|oficial|official|de|the)$'
+      $tailOk = -not $next -or $next -match '^(trailer|traileres|teaser|oficial|official|subtitulado|subtitulos|subtitulada|sub|doblado|doblada|espanol|latino|castellano|hd|nuevo|nueva|final|mundial|movie|pelicula|20[0-9][0-9])$'
+      if ($leadOk -and $tailOk) { return $true }
+    }
+    $needles = @($full -split ' ' | Where-Object { $_ -and ($stop -notcontains $_) })
+    if ($needles.Count -le 1) { continue }
+    $ok = $true
+    foreach ($needle in $needles) {
+      if ($hay -notmatch "(^| )$([regex]::Escape($needle))") { $ok = $false; break }
+    }
+    if ($ok) { return $true }
+  }
+  return $false
+}
+
+function Test-OfficialTrailer($item) {
+  if (-not $item) { return $false }
+  if (Test-OfficialChannel ([string]$item.channel)) { return $true }
+  if ([string]$item.channel) { return $false }
+  return (Norm-Title ([string]$item.title)) -match 'oficial|official'
+}
+
+function Search-YoutubeTrailers([string]$query) {
+  $url = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($query))"
+  try {
+    $html = $script:http.GetStringAsync($url).GetAwaiter().GetResult()
+  } catch {
+    return @()
+  }
+  $results = @()
+  foreach ($match in [regex]::Matches([string]$html, '"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')) {
+    $start = $match.Index
+    $length = [Math]::Min(2400, ([string]$html).Length - $start)
+    $chunk = ([string]$html).Substring($start, $length)
+    $title = [regex]::Match($chunk, '"title":\{"runs":\[\{"text":"(.*?)"\}').Groups[1].Value
+    $channel = [regex]::Match($chunk, '"ownerText":\{"runs":\[\{"text":"(.*?)"').Groups[1].Value
+    if (-not $channel) { $channel = [regex]::Match($chunk, '"longBylineText":\{"runs":\[\{"text":"(.*?)"').Groups[1].Value }
+    if (-not (Test-TrailerTitle $title)) { continue }
+    $results += @{ id = $match.Groups[1].Value; title = $title; channel = $channel; kind = (Get-TrailerKind $title) }
+    if ($results.Count -ge 10) { break }
+  }
+  return $results
+}
+
+function Pick-Trailer($results, [string]$kind, [string]$title, [string]$originalTitle) {
+  $pool = @($results | Where-Object { $_.kind -eq $kind -and (Test-TrailerMatch $_.title $title $originalTitle) -and (Test-OfficialTrailer $_) })
+  if ($pool.Count) { return $pool[0] }
+  return $null
+}
+
+function Parse-YoutubeSearch([string]$html) {
+  $results = @()
+  if (-not $html) { return $results }
+  foreach ($match in [regex]::Matches($html, '"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')) {
+    $start = $match.Index
+    $length = [Math]::Min(2400, $html.Length - $start)
+    $chunk = $html.Substring($start, $length)
+    $title = [regex]::Match($chunk, '"title":\{"runs":\[\{"text":"(.*?)"\}').Groups[1].Value
+    $channel = [regex]::Match($chunk, '"ownerText":\{"runs":\[\{"text":"(.*?)"').Groups[1].Value
+    if (-not $channel) { $channel = [regex]::Match($chunk, '"longBylineText":\{"runs":\[\{"text":"(.*?)"').Groups[1].Value }
+    if (-not (Test-TrailerTitle $title)) { continue }
+    $results += @{ id = $match.Groups[1].Value; title = $title; channel = $channel; kind = (Get-TrailerKind $title) }
+    if ($results.Count -ge 10) { break }
+  }
+  return $results
+}
+
+function Search-QueryUrl([string]$query) {
+  return "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($query))"
+}
+
+function Oembed-Url([string]$id) {
+  $watch = Youtube-Watch $id
+  if (-not $watch) { return "" }
+  return "https://www.youtube.com/oembed?format=json&url=$([uri]::EscapeDataString($watch))"
+}
+
+function Add-TrailerFilm($films, [string]$title, [string]$originalTitle, [string]$candidate, [bool]$foreign) {
+  $key = Norm-Title $title
+  if (-not $key) { return }
+  if (-not $films.ContainsKey($key)) {
+    $films[$key] = @{ title = $title; originalTitle = $originalTitle; candidate = $candidate; foreign = $foreign }
+    return
+  }
+  $film = $films[$key]
+  if (-not $film.originalTitle -and $originalTitle) { $film.originalTitle = $originalTitle }
+  if (-not $film.candidate -and $candidate) { $film.candidate = $candidate }
+  if ($foreign) { $film.foreign = $true }
+}
+
+function Get-TrailersJson {
+  $now = Get-Date
+  if ($trailerCache.Json -and ($now - $trailerCache.At).TotalMinutes -lt 15) {
+    return $trailerCache.Json
+  }
+  $films = @{}
+  $foreignKeys = New-Object 'System.Collections.Generic.HashSet[string]'
+  try {
+    $cinemarkMovies = @(Invoke-Cinemark "/movies")
+    $detailUrls = @{}
+    foreach ($movie in $cinemarkMovies) {
+      $slug = [string]$movie.slug
+      if ($slug) { $detailUrls[$slug] = "https://bff.cinemark.com.ar/api/cinema/movies/slug/$([uri]::EscapeDataString($slug))" }
+    }
+    $detailPages = Get-ManyTexts @($detailUrls.Values)
+    foreach ($movie in $cinemarkMovies) {
+      $langs = @($movie.languages | ForEach-Object { [string]$_.shortName })
+      $foreign = $langs -contains "SUB"
+      $candidate = ""
+      $detailUrl = $detailUrls[[string]$movie.slug]
+      if ($detailUrl -and $detailPages.ContainsKey($detailUrl)) {
+        $parsed = Convert-JsonSafe $detailPages[$detailUrl]
+        $detail = if ($parsed.data) { $parsed.data } else { $parsed }
+        $candidate = [string]$detail.trailerUrl
+        $detailLangs = @($detail.languages | ForEach-Object { [string]$_.shortName })
+        if ($detailLangs -contains "SUB") { $foreign = $true }
+      }
+      Add-TrailerFilm $films ([string]$movie.title) "" $candidate $foreign
+    }
+  } catch {
+    Write-Host "TRAILER CINEMARK $($_.Exception.Message)"
+  }
+  try {
+    $amba = Convert-JsonSafe (Get-AmbaJson)
+    foreach ($vendor in @("devoto", "atlas", "multiplex", "showcase", "cinemacenter", "gaumont")) {
+      $block = $amba.$vendor
+      $byCode = @{}
+      foreach ($movie in @($block.movies)) {
+        $byCode[[string]$movie.code] = $movie
+        Add-TrailerFilm $films ([string]$movie.title) ([string]$movie.originalTitle) "" $false
+      }
+      foreach ($show in @($block.showtimes)) {
+        if ([string]$show.language -ne "doblada") { continue }
+        $movie = $byCode[[string]$show.code]
+        if ($movie) { [void]$foreignKeys.Add((Norm-Title ([string]$movie.title))) }
+      }
+    }
+  } catch {
+    Write-Host "TRAILER AMBA $($_.Exception.Message)"
+  }
+  try {
+    $cinepolis = Convert-JsonSafe ([IO.File]::ReadAllText((Join-Path $root "js\cinepolis.json")))
+    $byCode = @{}
+    foreach ($movie in @($cinepolis.movies)) {
+      $byCode[[string]$movie.code] = $movie
+      Add-TrailerFilm $films ([string]$movie.title) ([string]$movie.originalTitle) "" $false
+    }
+    foreach ($show in @($cinepolis.showtimes)) {
+      if ([string]$show.language -ne "doblada") { continue }
+      $movie = $byCode[[string]$show.code]
+      if ($movie) { [void]$foreignKeys.Add((Norm-Title ([string]$movie.title))) }
+    }
+  } catch {
+    Write-Host "TRAILER CINEPOLIS $($_.Exception.Message)"
+  }
+
+  $oembedUrls = @()
+  foreach ($key in @($films.Keys)) {
+    $id = Youtube-Id ([string]$films[$key].candidate)
+    $films[$key].candidateId = $id
+    $embed = Oembed-Url $id
+    if ($embed) { $oembedUrls += $embed }
+  }
+  $oembedPages = Get-ManyTexts $oembedUrls
+
+  $searchUrls = @()
+  foreach ($key in @($films.Keys)) {
+    $film = $films[$key]
+    $original = [string]$film.originalTitle
+    $spanish = -not $film.foreign -and -not $foreignKeys.Contains($key)
+    $candidateTitle = ""
+    $embed = Oembed-Url ([string]$film.candidateId)
+    if ($embed -and $oembedPages.ContainsKey($embed)) {
+      $parsed = Convert-JsonSafe $oembedPages[$embed]
+      $candidateTitle = [string]$parsed.title
+    }
+    $candidateKind = if ($candidateTitle) { Get-TrailerKind $candidateTitle } else { "" }
+    $candidateOk = [bool]$film.candidateId -and $candidateTitle -and (Test-TrailerTitle $candidateTitle) -and (Test-TrailerMatch $candidateTitle ([string]$film.title) $original)
+    if ($original -and -not (Test-SameFilmTitle $original ([string]$film.title))) { $spanish = $false }
+    if ($candidateKind -eq "doblado" -or $candidateKind -eq "subtitulado") { $spanish = $false }
+    if ((Norm-Title $candidateTitle) -match 'official trailer|official teaser') { $spanish = $false }
+    $film.spanish = $spanish
+    $film.candidateTitle = $candidateTitle
+    $film.candidateKind = $candidateKind
+    $film.candidateOk = $candidateOk
+    $film.searchTitle = if ($original) { "$($film.title) $original" } else { [string]$film.title }
+    if (-not ($candidateOk -and $candidateKind -eq "subtitulado")) {
+      $searchUrls += Search-QueryUrl "$($film.searchTitle) trailer subtitulado"
+    }
+    if ($spanish -and -not ($candidateOk -and $candidateTitle -and (Test-TrailerTitle $candidateTitle))) {
+      $searchUrls += Search-QueryUrl "$($film.title) trailer oficial"
+    }
+  }
+  $searchPages = Get-ManyTexts @($searchUrls | Select-Object -Unique)
+
+  $fallbackUrls = @()
+  foreach ($key in @($films.Keys)) {
+    $film = $films[$key]
+    $queryUrl = Search-QueryUrl "$($film.searchTitle) trailer subtitulado"
+    $picked = $null
+    if ($searchPages.ContainsKey($queryUrl)) { $picked = Pick-Trailer (Parse-YoutubeSearch $searchPages[$queryUrl]) "subtitulado" ([string]$film.title) ([string]$film.originalTitle) }
+    if ($picked -or ($film.candidateOk -and $film.candidateKind -eq "subtitulado")) { continue }
+    if ($film.spanish) { continue }
+    if (-not ($film.candidateOk -and $film.candidateKind -ne "doblado")) {
+      $fallbackUrls += Search-QueryUrl "$($film.searchTitle) official trailer"
+    }
+  }
+  $fallbackPages = Get-ManyTexts @($fallbackUrls | Select-Object -Unique)
+
+  $trailers = @{}
+  foreach ($key in @($films.Keys)) {
+    $film = $films[$key]
+    $original = [string]$film.originalTitle
+    $resolved = $null
+    $subQuery = Search-QueryUrl "$($film.searchTitle) trailer subtitulado"
+    $subPicked = $null
+    if ($searchPages.ContainsKey($subQuery)) { $subPicked = Pick-Trailer (Parse-YoutubeSearch $searchPages[$subQuery]) "subtitulado" ([string]$film.title) $original }
+    if ($film.candidateOk -and $film.candidateKind -eq "subtitulado") {
+      $resolved = @{ url = Youtube-Watch $film.candidateId; kind = "subtitulado" }
+    } elseif ($subPicked) {
+      $resolved = @{ url = Youtube-Watch $subPicked.id; kind = "subtitulado" }
+    } elseif ($film.spanish) {
+      if ($film.candidateOk -and $film.candidateKind -ne "doblado") {
+        $resolved = @{ url = Youtube-Watch $film.candidateId; kind = "oficial" }
+      } else {
+        $queryUrl = Search-QueryUrl "$($film.title) trailer oficial"
+        $picked = $null
+        if ($searchPages.ContainsKey($queryUrl)) {
+          $results = Parse-YoutubeSearch $searchPages[$queryUrl]
+          $picked = Pick-Trailer $results "original" ([string]$film.title) $original
+          if (-not $picked) { $picked = Pick-Trailer $results "subtitulado" ([string]$film.title) $original }
+        }
+        if ($picked) { $resolved = @{ url = Youtube-Watch $picked.id; kind = "oficial" } }
+      }
+    } elseif ($film.candidateOk -and $film.candidateKind -ne "doblado") {
+      $resolved = @{ url = Youtube-Watch $film.candidateId; kind = "original" }
+    } else {
+      $fallbackUrl = Search-QueryUrl "$($film.searchTitle) official trailer"
+      $picked = $null
+      if ($fallbackPages.ContainsKey($fallbackUrl)) {
+        $picked = Pick-Trailer (Parse-YoutubeSearch $fallbackPages[$fallbackUrl]) "original" ([string]$film.title) $original
+      }
+      if ($picked) { $resolved = @{ url = Youtube-Watch $picked.id; kind = "original" } }
+    }
+    if (-not $resolved -and $film.candidateId -and -not $film.candidateTitle) {
+      $resolved = @{ url = Youtube-Watch $film.candidateId; kind = $(if ($film.spanish) { "oficial" } else { "original" }) }
+    }
+    if ($resolved) {
+      $trailers[$key] = $resolved
+      if ($original) { $trailers[(Norm-Title $original)] = $resolved }
+    }
+  }
+  $json = $trailers | ConvertTo-Json -Depth 5 -Compress
+  $trailerCache.At = $now
+  $trailerCache.Json = $json
+  return $json
+}
+
 function Get-AmbaJson {
   $now = Get-Date
   if ($ambaCache.Json -and ($now - $ambaCache.At).TotalMinutes -lt 15) {
@@ -805,6 +1158,7 @@ function Export-Cartelera {
       $synopses[$slug] = ""
     }
   }
+  $trailers = Convert-JsonSafe (Get-TrailersJson)
   $pack = @{
     generatedAt = [DateTime]::UtcNow.ToString("o")
     amba = $amba
@@ -812,6 +1166,7 @@ function Export-Cartelera {
     theaters = @($theaters)
     showtimes = $showtimes
     synopses = $synopses
+    trailers = $trailers
   }
   $json = $pack | ConvertTo-Json -Depth 12 -Compress
   $dest = Join-Path $root "publish"
@@ -856,6 +1211,20 @@ while ($listener.IsListening) {
     $path = [Uri]::UnescapeDataString($context.Request.Url.AbsolutePath)
     if ($path -eq "/api/amba" -or $path -eq "/api/devoto") {
       $json = Get-AmbaJson
+      $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+      $context.Response.ContentType = "application/json; charset=utf-8"
+      $context.Response.ContentLength64 = $bytes.Length
+      $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+      continue
+    }
+    if ($path -eq "/api/trailers") {
+      try {
+        $json = Get-TrailersJson
+      } catch {
+        Write-Host "TRAILERS $($_.Exception.Message)"
+        Write-Host $_.ScriptStackTrace
+        throw
+      }
       $bytes = [Text.Encoding]::UTF8.GetBytes($json)
       $context.Response.ContentType = "application/json; charset=utf-8"
       $context.Response.ContentLength64 = $bytes.Length

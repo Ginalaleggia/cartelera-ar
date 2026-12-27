@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=18">
+  <link rel="stylesheet" href="css/styles.css?v=22">
 </head>
 <body>
   <header class="masthead">
@@ -45,7 +45,11 @@
   </header>
   <main class="wrap layout">
     <form class="filters" id="filters">
-      <h2>Filtros</h2>
+      <div class="filters-head">
+        <h2>Filtros</h2>
+        <button class="filters-toggle" id="filters-toggle" type="button" aria-expanded="false" aria-controls="filters-body">Filtros</button>
+      </div>
+      <div class="filters-body" id="filters-body">
       <label>Provincia
         <select id="province">
           <option value="">Todas</option>
@@ -88,6 +92,7 @@
         </select>
       </label>
       <button id="clear" type="button">Limpiar filtros</button>
+      </div>
     </form>
     <section id="results" aria-live="polite" aria-busy="true">
       <p class="empty loading"><span class="spinner" aria-hidden="true"></span><span>Consultando la cartelera de CABA y el Gran Buenos Aires…</span></p>
@@ -114,6 +119,6 @@
     }
   </style>
   <script src="js/data.js?v=12"></script>
-  <script src="js/app.js?v=28"></script>
+  <script src="js/app.js?v=31"></script>
 </body>
 </html>
