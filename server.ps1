@@ -186,6 +186,7 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
   $to = $today.AddDays(35)
   $page = $script:http.GetStringAsync("$base/").GetAwaiter().GetResult()
   $codes = @([regex]::Matches($page, 'data-cod="(\d+)"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -and $_ -ne "0" -and -not $allowed.ContainsKey($_) } | Sort-Object -Unique)
+  Write-Host "$vendor pagina $($page.Length) codigos $($codes.Count)"
   $detailUrls = @($codes | ForEach-Object { "$base/Peliculas/GetDetallePelicula?codPelicula=$_" })
   $complexUrls = @($codes | ForEach-Object { "$base/Peliculas/GetComplejosParaPelicula?codPelicula=$_" })
   $bodies = Get-ManyTexts ($detailUrls + $complexUrls)
@@ -250,6 +251,7 @@ function Get-Ultracine([string]$base, [string]$vendor, [hashtable]$allowed) {
       }
     }
   }
+  Write-Host "$vendor pares $($pairs.Count) fechas $($jobs.Count)"
   Write-Host "$vendor peliculas $($movies.Count) funciones $($shows.Count)"
   return @{ movies = $movies.ToArray(); showtimes = $shows.ToArray() }
 }
