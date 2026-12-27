@@ -1,0 +1,40 @@
+name: Publicar cartelera
+
+on:
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "0 11,17,23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Armar la cartelera
+        shell: pwsh
+        run: |
+          $env:CARTELERA_PUBLISH = "1"
+          ./server.ps1
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

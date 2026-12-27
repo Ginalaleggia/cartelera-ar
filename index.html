@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cartelera — funciones en Argentina</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Outfit:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css?v=4">
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap">
+      <p class="eyebrow">Cartelera argentina</p>
+      <h1>Qué se puede ver</h1>
+      <p class="lede">Cines de CABA y el Gran Buenos Aires en la misma grilla. Filtrá por lugar, idioma, formato, horario y promo.</p>
+      <p class="sample" id="sample">Al abrir la página, y otra vez cada 15 minutos, se lee la cartelera de Cinemark, Showcase, Atlas, Multiplex, Cinemacenter Florencio Varela, Cinema Devoto y el Cine Gaumont. Cada función abre esa película en el cine. El MALBA y la Sala Lugones siguen en la lista: sus sitios no publican una grilla que se pueda actualizar sola. Cinépolis publica la programación, pero su sitio bloquea la lectura automática.</p>
+      <form class="search" id="search-form" role="search" autocomplete="off">
+        <label class="sr" for="q">Buscar película o cine</label>
+        <input id="q" type="search" placeholder="Buscá una película o un cine" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list">
+        <ul id="suggest" role="listbox" hidden></ul>
+      </form>
+    </div>
+  </header>
+  <main class="wrap layout">
+    <form class="filters" id="filters">
+      <h2>Filtros</h2>
+      <label>Provincia
+        <select id="province">
+          <option value="">Todas</option>
+        </select>
+      </label>
+      <label><span id="locality-label">Barrio o localidad</span>
+        <select id="locality" disabled>
+          <option value="">Elegí una provincia</option>
+        </select>
+      </label>
+      <label>Idioma
+        <select id="language">
+          <option value="">Cualquiera</option>
+          <option value="doblada">Doblada</option>
+          <option value="original">Idioma original</option>
+        </select>
+      </label>
+      <label>Formato
+        <select id="format">
+          <option value="">Cualquiera</option>
+          <option value="2D">2D</option>
+          <option value="3D">3D</option>
+          <option value="4D">4D</option>
+        </select>
+      </label>
+      <div class="time-range">
+        <label>Desde
+          <input id="from" type="time">
+        </label>
+        <label>Hasta
+          <input id="to" type="time">
+        </label>
+      </div>
+      <p id="time-hint">Completá solo uno para ver funciones antes o después de esa hora.</p>
+      <label>Promo del cine
+        <select id="promo">
+          <option value="">Cualquiera</option>
+          <option value="2x1">2x1</option>
+          <option value="mitad">Mitad de precio</option>
+        </select>
+      </label>
+      <button id="clear" type="button">Limpiar filtros</button>
+    </form>
+    <section id="results" aria-live="polite"></section>
+  </main>
+  <dialog id="box-dialog" aria-labelledby="box-title">
+    <h2 id="box-title"></h2>
+    <p id="box-body"></p>
+    <p id="box-extra"></p>
+    <menu>
+      <button id="box-close" type="button" value="cancel">Cerrar</button>
+    </menu>
+  </dialog>
+  <style>
+    .sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      border: 0;
+    }
+  </style>
+  <script src="js/data.js?v=10"></script>
+  <script src="js/app.js?v=11"></script>
+</body>
+</html>
